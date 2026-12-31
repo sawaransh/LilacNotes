@@ -37,18 +37,56 @@ export default {
       input=JSON.parse(raw+decoder.decode())
     } catch { return reply({},400) }
     // Never accept plaintext fields or a pairing key as part of the relay protocol.
-    if(!input || Object.keys(input).some(k=>!['action','version','token','box','owner'].includes(k)))return reply({},400)
+    if(!input || Object.keys(input).some(k=>!['action','version','token','box','owner','items','ids'].includes(k)))return reply({},400)
     if(input.version && !/^[a-f0-9]{32}$/.test(input.version))return reply({},400)
     if(!secret(input?.token))return reply({},403)
     const key='notes/'+await digest(input.token)
+    const itemPrefix=key+'/item/'
     const bucket=env.BUCKET
     const {action,version,box}=input
+    const validBox=(s,maxBytes)=>typeof s==='string'&&s.length>=40&&s.length<=4*Math.ceil((maxBytes+28)/3)&&s.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(s)
     if(action==='create'||action==='revoke'){
       if(!secret(env.OWNER_SHA256)||!secret(input.owner)||await digest(input.owner)!==env.OWNER_SHA256)return reply({},403)
       if(action==='revoke'){
         await bucket.delete(key)
+        if(typeof bucket.deletePrefix==='function') await bucket.deletePrefix(itemPrefix)
+        else if(typeof bucket.list==='function'){
+          let cursor
+          do {
+            const page=await bucket.list({prefix:itemPrefix,cursor})
+            const keys=(page.objects||[]).map(o=>o.key)
+            if(keys.length) await bucket.delete(keys)
+            cursor=page.truncated?page.cursor:undefined
+          } while(cursor)
+        }
         return reply({ok:true})
       }
+    }
+    if(action==='put_items'){
+      const items=input.items
+      if(!items||typeof items!=='object'||Array.isArray(items))return reply({},400)
+      const entries=Object.entries(items)
+      if(!entries.length||entries.length>500)return reply({},400)
+      for(const [id,itemBox] of entries){
+        if(!secret(id)||!validBox(itemBox,4*1024*1024))return reply({},400)
+      }
+      for(const [id,itemBox] of entries){
+        await bucket.put(itemPrefix+id,itemBox)
+      }
+      return reply({ok:true,count:entries.length})
+    }
+    if(action==='get_items'){
+      const ids=input.ids
+      if(!Array.isArray(ids)||ids.length>500)return reply({},400)
+      for(const id of ids){
+        if(!secret(id))return reply({},400)
+      }
+      const items={}
+      for(const id of ids){
+        const found=await bucket.get(itemPrefix+id)
+        if(found && found.body) items[id]=await found.text()
+      }
+      return reply({items})
     }
     if(action==='read'){
       const found=await bucket.get(key,version?{onlyIf:{etagDoesNotMatch:version}}:{})
@@ -57,7 +95,7 @@ export default {
       return reply({version:found.etag,box:await found.text()})
     }
     if(action!=='write'&&action!=='create')return reply({},400)
-    if(typeof box!=='string'||box.length<40||box.length>4*Math.ceil((12*1024*1024+28)/3)||box.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(box))return reply({},400)
+    if(!validBox(box,12*1024*1024))return reply({},400)
     if(action==='write' && !/^[a-f0-9]{32}$/.test(version))return reply({},400)
     const onlyIf=action==='create'?new Headers({'If-None-Match':'*'}):{etagMatches:version}
     const saved=await bucket.put(key,box,{onlyIf})

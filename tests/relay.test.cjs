@@ -95,3 +95,46 @@ test('worker fails closed without its own setup hash and refuses plaintext field
     assert.equal(r.headers.get('cache-control'),'no-store')
   }
 })
+
+test('relay supports incremental per-note put_items, get_items, and cleans items on revoke', async (t) => {
+  const { createRelay } = await import('../relay/server.mjs')
+  const owner = randomBytes(32).toString('hex')
+  const hash = createHash('sha256').update(owner).digest('hex')
+  const token = randomBytes(32).toString('hex')
+  const dir = mkdtempSync(join(tmpdir(), 'notes-relay-inc-'))
+  const server = createRelay(join(dir, 'notes.db'), hash)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(async () => {
+    server.close()
+    await once(server, 'close')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const post = async (body) => {
+    const r = await fetch('http://127.0.0.1:' + server.address().port + '/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, ...body }),
+    })
+    return { status: r.status, json: await r.json() }
+  }
+  const itemA = randomBytes(32).toString('hex')
+  const itemB = randomBytes(32).toString('hex')
+  const boxA = randomBytes(64).toString('base64')
+  const boxB = randomBytes(64).toString('base64')
+  const manifest = randomBytes(64).toString('base64')
+
+  assert.equal((await post({ action: 'put_items', items: { [itemA]: boxA, [itemB]: boxB } })).status, 200)
+  assert.equal((await post({ action: 'put_items', items: { 'not-hex': boxA } })).status, 400)
+
+  const fetched = await post({ action: 'get_items', ids: [itemA] })
+  assert.equal(fetched.status, 200)
+  assert.deepEqual(fetched.json.items, { [itemA]: boxA })
+
+  assert.equal((await post({ action: 'create', owner, box: manifest })).status, 200)
+  assert.equal((await post({ action: 'revoke', owner })).status, 200)
+
+  const afterRevoke = await post({ action: 'get_items', ids: [itemA, itemB] })
+  assert.equal(afterRevoke.status, 200)
+  assert.deepEqual(afterRevoke.json.items, {})
+})
