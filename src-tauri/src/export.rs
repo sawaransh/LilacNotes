@@ -47,7 +47,7 @@ pub fn render_note(root: &Path, note: &V, format: Format) -> Result<Vec<u8>> {
         Format::Markdown => Ok(crate::markdown::render(note).into_bytes()),
         Format::Text => Ok(render_text(note).into_bytes()),
         Format::Html => Ok(render_html(root, note).into_bytes()),
-        Format::Pdf => Ok(render_pdf(note)),
+        Format::Pdf => Ok(render_pdf(root, note)),
     }
 }
 
@@ -369,7 +369,7 @@ fn render_inline_html(input: &str) -> String {
     out
 }
 
-pub fn render_html(root: &Path, note: &V) -> String {
+fn render_html_parts(root: &Path, note: &V) -> (String, String, String) {
     let title = note_title(note);
     let doc_title = if title.is_empty() {
         "Untitled".to_owned()
@@ -458,10 +458,170 @@ pub fn render_html(root: &Path, note: &V) -> String {
         format!("<h1 class=\"note-title\">{}</h1>\n", escape_html(&title))
     };
 
+    (doc_title, heading_html, html)
+}
+
+pub fn render_html(root: &Path, note: &V) -> String {
+    let (doc_title, heading_html, html) = render_html_parts(root, note);
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<style>\n:root {{ color-scheme: light dark; }}\nbody {{ margin: 0; padding: 32px 20px; font: 16px/1.6 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif; background: #faf8fc; color: #201c29; }}\narticle {{ max-width: 760px; margin: 0 auto; background: #fff; padding: 32px 36px; border-radius: 20px; box-shadow: 0 1px 4px rgba(33,17,53,.08); }}\n.note-title {{ margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid #ece7f2; font-size: 1.75em; }}\nh1, h2, h3, h4, h5, h6 {{ margin: 16px 0 6px; line-height: 1.3; }}\np {{ margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }}\npre {{ margin: 10px 0; padding: 14px 16px; background: #f4f1f8; border-radius: 10px; overflow-x: auto; }}\ncode {{ font: 0.92em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #f4f1f8; padding: 2px 5px; border-radius: 5px; }}\npre code {{ background: none; padding: 0; }}\nblockquote {{ margin: 8px 0; padding: 2px 0 2px 14px; border-left: 4px solid #c9bae0; color: #544d63; }}\nhr {{ border: 0; border-top: 1px solid #d9d2e3; margin: 16px 0; }}\nmark {{ background: #f5eb85; padding: 1px 3px; border-radius: 3px; }}\n.task {{ display: flex; align-items: flex-start; gap: 10px; margin: 4px 0; }}\n.task input {{ margin-top: 5px; accent-color: #70538f; }}\nimg {{ max-width: 100%; height: auto; border-radius: 10px; margin: 8px 0; }}\na {{ color: #70538f; }}\n@media (prefers-color-scheme: dark) {{ body {{ background: #17141d; color: #edeaf3; }} article {{ background: #25222b; box-shadow: none; }} .note-title {{ border-color: #363041; }} pre, code {{ background: #1c1824; }} blockquote {{ border-color: #6d598a; color: #c9c3d2; }} a {{ color: #d5bced; }} }}\n@media print {{ body {{ background: #fff; padding: 0; }} article {{ box-shadow: none; padding: 0; max-width: none; }} }}\n</style>\n</head>\n<body>\n<article>\n{heading_html}{html}</article>\n</body>\n</html>\n",
         escape_html(&doc_title)
     )
+}
+
+fn render_pdf_html(root: &Path, note: &V) -> String {
+    let (doc_title, heading_html, html) = render_html_parts(root, note);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n:root {{ color-scheme: light; }}\n* {{ box-sizing: border-box; }}\nhtml, body {{ margin: 0; padding: 0; background: #fff; color: #201c29; font: 13px/1.6 -apple-system, BlinkMacSystemFont, \"Apple Color Emoji\", \"Segoe UI\", Roboto, sans-serif; }}\narticle {{ width: 100%; padding: 0 48px; }}\n.note-title {{ margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid #d9d2e3; font-size: 1.7em; }}\nh1, h2, h3, h4, h5, h6 {{ margin: 14px 0 6px; line-height: 1.3; }}\np {{ margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }}\npre {{ margin: 8px 0; padding: 10px 12px; background: #f4f1f8; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }}\ncode {{ font: 0.9em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #f4f1f8; padding: 1px 4px; border-radius: 4px; }}\npre code {{ background: none; padding: 0; }}\nblockquote {{ margin: 8px 0; padding: 2px 0 2px 12px; border-left: 3px solid #c9bae0; color: #544d63; }}\nhr {{ border: 0; border-top: 1px solid #d9d2e3; margin: 14px 0; }}\nmark {{ background: #f5eb85; padding: 1px 3px; border-radius: 3px; }}\n.task {{ display: flex; align-items: flex-start; gap: 8px; margin: 4px 0; }}\n.task input {{ margin-top: 4px; accent-color: #70538f; }}\nimg {{ max-width: 100%; max-height: 520px; height: auto; border-radius: 8px; margin: 6px 0; display: block; }}\na {{ color: #70538f; text-decoration: underline; }}\n</style>\n</head>\n<body>\n<article>\n{heading_html}{html}</article>\n</body>\n</html>\n",
+        escape_html(&doc_title)
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn render_pdf_macos(html: &str) -> Result<Vec<u8>> {
+    use std::process::Command;
+
+    const JXA_SCRIPT: &str = r#"
+ObjC.import("Cocoa");
+ObjC.import("WebKit");
+ObjC.import("PDFKit");
+ObjC.import("Foundation");
+
+function run(argv) {
+  const htmlPath = argv[0];
+  const outPath = argv[1];
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyProhibited);
+
+  const pageW = 612;
+  const pageH = 792;
+  const padY = 44;
+  const html = $.NSString.stringWithContentsOfFileEncodingError(htmlPath, $.NSUTF8StringEncoding, null);
+  if (!html || html.isNil()) throw new Error("Failed to read HTML");
+
+  const wv = $.WKWebView.alloc.initWithFrame($.NSMakeRect(0, 0, pageW, pageH));
+  let done = false;
+  let errMsg = null;
+
+  const paginateJs = `(() => {
+    const pageH = ${pageH};
+    const padY = ${padY};
+    const usableH = pageH - 2 * padY;
+    const article = document.querySelector('article');
+    if (!article) return pageH;
+    article.style.paddingTop = padY + 'px';
+    article.style.paddingBottom = padY + 'px';
+    for (const child of Array.from(article.children)) {
+      const rect = child.getBoundingClientRect();
+      const top = rect.top + window.scrollY;
+      const h = rect.height;
+      if (h <= 0 || h > usableH) continue;
+      const pageIdx = Math.floor(top / pageH);
+      const pageBottom = (pageIdx + 1) * pageH - padY;
+      if (top + h > pageBottom) {
+        const nextTop = (pageIdx + 1) * pageH + padY;
+        const curMt = parseFloat(getComputedStyle(child).marginTop) || 0;
+        child.style.marginTop = (curMt + Math.ceil(nextTop - top)) + 'px';
+      }
+    }
+    return Math.max(pageH, Math.ceil(document.documentElement.scrollHeight));
+  })()`;
+
+  function renderSlices(webView, totalH) {
+    const outDoc = $.PDFDocument.alloc.init;
+    const pages = Math.max(1, Math.ceil(totalH / pageH));
+    let idx = 0;
+
+    function nextPage() {
+      if (idx >= pages) {
+        if (!outDoc.writeToFile(outPath)) errMsg = "Failed to write PDF";
+        done = true;
+        return;
+      }
+      const cfg = $.WKPDFConfiguration.alloc.init;
+      cfg.rect = $.NSMakeRect(0, idx * pageH, pageW, pageH);
+      webView.createPDFWithConfigurationCompletionHandler(cfg, function(data, error) {
+        if (error && !error.isNil()) {
+          errMsg = ObjC.unwrap(error.localizedDescription);
+          done = true;
+          return;
+        }
+        const sliceDoc = $.PDFDocument.alloc.initWithData(data);
+        if (sliceDoc && !sliceDoc.isNil() && sliceDoc.pageCount > 0) {
+          outDoc.insertPageAtIndex(sliceDoc.pageAtIndex(0), outDoc.pageCount);
+        }
+        idx++;
+        nextPage();
+      });
+    }
+    nextPage();
+  }
+
+  ObjC.registerSubclass({
+    name: "LilacPdfExportDelegate",
+    superclass: "NSObject",
+    protocols: ["WKNavigationDelegate"],
+    methods: {
+      "webView:didFinishNavigation:": {
+        types: ["void", ["id", "id"]],
+        implementation: function(webView, nav) {
+          webView.evaluateJavaScriptCompletionHandler(paginateJs, function(res, error) {
+            if (error && !error.isNil()) {
+              errMsg = ObjC.unwrap(error.localizedDescription);
+              done = true;
+              return;
+            }
+            const totalH = Math.max(pageH, Math.ceil(ObjC.unwrap(res) || pageH));
+            webView.setFrameSize($.NSMakeSize(pageW, totalH));
+            renderSlices(webView, totalH);
+          });
+        }
+      },
+      "webView:didFailNavigation:withError:": {
+        types: ["void", ["id", "id", "id"]],
+        implementation: function(webView, nav, error) {
+          errMsg = error && !error.isNil() ? ObjC.unwrap(error.localizedDescription) : "Navigation failed";
+          done = true;
+        }
+      }
+    }
+  });
+
+  const delegate = $.LilacPdfExportDelegate.alloc.init;
+  wv.navigationDelegate = delegate;
+  wv.loadHTMLStringBaseURL(html, $.NSURL.URLWithString("about:blank"));
+
+  const deadline = Date.now() + 20000;
+  while (!done && Date.now() < deadline) {
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.03));
+  }
+  if (errMsg) throw new Error(errMsg);
+  if (!done) throw new Error("Timed out generating PDF");
+  return "OK";
+}
+"#;
+
+    let dir = tempfile::tempdir()?;
+    let html_path = dir.path().join("note.html");
+    let pdf_path = dir.path().join("note.pdf");
+    fs::write(&html_path, html)?;
+
+    let status = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
+        .arg(&html_path)
+        .arg(&pdf_path)
+        .output()?;
+    if !status.status.success() {
+        bail!(
+            "Native PDF export failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        );
+    }
+    let bytes = fs::read(&pdf_path)?;
+    if !bytes.starts_with(b"%PDF-") {
+        bail!("Invalid PDF generated by WebKit");
+    }
+    Ok(bytes)
 }
 
 fn to_winansi_bytes(text: &str) -> Vec<u8> {
@@ -742,7 +902,18 @@ impl PdfWriter {
     }
 }
 
-pub fn render_pdf(note: &V) -> Vec<u8> {
+pub fn render_pdf(root: &Path, note: &V) -> Vec<u8> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(bytes) = render_pdf_macos(&render_pdf_html(root, note)) {
+            return bytes;
+        }
+    }
+    let _ = root;
+    render_pdf_fallback(note)
+}
+
+pub fn render_pdf_fallback(note: &V) -> Vec<u8> {
     let mut pdf = PdfWriter::new();
     let title = note_title(note);
     let fg = (0.125, 0.110, 0.161);
@@ -922,14 +1093,20 @@ mod tests {
         assert!(html.contains("<a href=\"https://example.com\">Lilac</a>"));
         assert!(html.contains("foo_bar_baz"));
 
-        // PDF (valid header, xref, EOF, escaped parens)
+        // PDF (valid header, EOF, and non-empty content)
         let pdf = render_note(tmp.path(), &note, Format::Pdf).unwrap();
-        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        assert!(pdf.starts_with(b"%PDF-"));
         let pdf_str = String::from_utf8_lossy(&pdf);
-        assert!(pdf_str.contains("xref\n"));
-        assert!(pdf_str.contains("%%EOF\n"));
-        assert!(pdf_str.contains("let x = \\(1 + 2\\);"));
-        assert!(pdf_str.contains("/BaseFont /Helvetica-Bold"));
+        assert!(pdf_str.contains("%%EOF"));
+
+        // Pure-Rust fallback PDF still works cleanly on non-macOS platforms
+        let fallback = render_pdf_fallback(&note);
+        let fallback_str = String::from_utf8_lossy(&fallback);
+        assert!(fallback.starts_with(b"%PDF-1.4\n"));
+        assert!(fallback_str.contains("xref\n"));
+        assert!(fallback_str.contains("%%EOF\n"));
+        assert!(fallback_str.contains("let x = \\(1 + 2\\);"));
+        assert!(fallback_str.contains("/BaseFont /Helvetica-Bold"));
     }
 
     #[test]
@@ -942,8 +1119,48 @@ mod tests {
         let note = json!({ "title": "Long Note", "body": body });
         let pdf = render_note(tmp.path(), &note, Format::Pdf).unwrap();
         let pdf_str = String::from_utf8_lossy(&pdf);
-        assert!(pdf_str.contains("/Count 2") || pdf_str.contains("/Count 3"));
-        assert!(pdf_str.contains("Page 1 of "));
-        assert!(pdf_str.contains("%%EOF\n"));
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf_str.contains("%%EOF"));
+        assert!(
+            (2..=12).any(|n| pdf_str.contains(&format!("/Count {n}"))),
+            "Expected multi-page PDF"
+        );
+    }
+
+    #[test]
+    fn pdf_supports_unicode_emoji_and_embedded_images() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photo_id = "11111111-1111-4111-8111-111111111111";
+        let attach_dir = tmp.path().join("attachments");
+        fs::create_dir_all(&attach_dir).unwrap();
+        // Valid 8x8 PNG
+        let png = STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADklEQVQI12P4z8BQDwAEgAF/QualzQAAAABJRU5ErkJggg==")
+            .unwrap();
+        fs::write(attach_dir.join(format!("{photo_id}.png")), png).unwrap();
+
+        let note = json!({
+            "title": "नमस्ते مرحبا 你好 🎉",
+            "body": format!("Unicode & emoji test 🚀\n!(desktop:{photo_id})")
+        });
+        let pdf = render_note(tmp.path(), &note, Format::Pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        let pdf_str = String::from_utf8_lossy(&pdf);
+        assert!(pdf_str.contains("%%EOF"));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(
+                pdf_str.contains("/Subtype /Image"),
+                "Native macOS PDF should embed the actual image XObject"
+            );
+            assert!(
+                pdf_str.contains("/Type /Font"),
+                "Native macOS PDF should embed Unicode fonts"
+            );
+            assert!(
+                !pdf_str.contains("/BaseFont /Helvetica\n"),
+                "Native macOS PDF should not fall back to WinAnsi Helvetica"
+            );
+        }
     }
 }

@@ -1,6 +1,18 @@
 package com.sawaransh.lilacnotes.presentation.screens.edit
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -42,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sawaransh.lilacnotes.presentation.Status
+import com.sawaransh.lilacnotes.presentation.components.getExternalStorageDir
 import com.sawaransh.lilacnotes.presentation.components.material.MaterialText
 import com.sawaransh.lilacnotes.presentation.screens.settings.settings.shapeManager
 import com.sawaransh.lilacnotes.presentation.screens.settings.widgets.settingsSurface
@@ -49,11 +62,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 
 enum class ExportFormat(
     val ext: String,
@@ -64,7 +81,7 @@ enum class ExportFormat(
 ) {
     MARKDOWN("md", "text/markdown", "Markdown", "Markdown (.md)", "Keep formatting, checklists, and links"),
     TEXT("txt", "text/plain", "Plain Text", "Plain Text (.txt)", "Clean text readable in any editor"),
-    PDF("pdf", "application/pdf", "PDF", "PDF (.pdf)", "Best for Western European text. Use HTML for other scripts or emoji."),
+    PDF("pdf", "application/pdf", "PDF", "PDF (.pdf)", "Formatted document with Unicode, emoji, and images"),
     HTML("html", "text/html", "HTML", "HTML (.html)", "Standalone web page with styling"),
 }
 
@@ -79,14 +96,14 @@ object NoteExport {
             .take(80)
             .replace(unsafeFileChars, "_")
 
-    fun render(title: String, body: String, format: ExportFormat): ByteArray = when (format) {
+    fun render(title: String, body: String, format: ExportFormat, context: Context? = null): ByteArray = when (format) {
         ExportFormat.MARKDOWN -> renderMarkdown(title, body).toByteArray(StandardCharsets.UTF_8)
         ExportFormat.TEXT -> renderText(title, body).toByteArray(StandardCharsets.UTF_8)
-        ExportFormat.HTML -> renderHtml(title, body).toByteArray(StandardCharsets.UTF_8)
-        ExportFormat.PDF -> renderPdf(title, body)
+        ExportFormat.HTML -> renderHtml(title, body, context).toByteArray(StandardCharsets.UTF_8)
+        ExportFormat.PDF -> renderPdf(title, body, context)
     }
 
-    fun renderZip(notes: List<Pair<String, String>>, format: ExportFormat): ByteArray {
+    fun renderZip(notes: List<Pair<String, String>>, format: ExportFormat, context: Context? = null): ByteArray {
         val out = ByteArrayOutputStream()
         val used = HashSet<String>()
         ZipOutputStream(out).use { zip ->
@@ -99,7 +116,7 @@ object NoteExport {
                     filename = "$base ($index).${format.ext}"
                 }
                 zip.putNextEntry(ZipEntry(filename))
-                zip.write(render(title, body, format))
+                zip.write(render(title, body, format, context))
                 zip.closeEntry()
             }
         }
@@ -224,9 +241,75 @@ object NoteExport {
         return hashes to rest.trim()
     }
 
-    private fun isPhoto(line: String): Boolean {
+    internal fun extractPhotoReference(line: String): String? {
         val t = line.trim()
-        return (t.startsWith("![Image](") || t.startsWith("!(")) && t.endsWith(')')
+        val inner = when {
+            t.startsWith("![Image](") && t.endsWith(')') -> t.substring(9, t.length - 1)
+            t.startsWith("!(") && t.endsWith(')') -> t.substring(2, t.length - 1)
+            else -> return null
+        }
+        return inner.trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun isPhoto(line: String): Boolean = extractPhotoReference(line) != null
+
+    internal fun resolveLocalImageFile(reference: String, allowedRoots: List<File>): File? {
+        if (allowedRoots.isEmpty()) return null
+        val canonicalRoots = allowedRoots.mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        if (canonicalRoots.isEmpty()) return null
+
+        val candidates = mutableListOf<File>()
+        when {
+            reference.startsWith("/") -> candidates.add(File(reference))
+            reference.startsWith("attachments/") -> {
+                val rel = reference.removePrefix("attachments/")
+                if (!rel.contains("..") && !rel.contains('/') && !rel.contains('\\')) {
+                    canonicalRoots.forEach { root ->
+                        candidates.add(File(File(root, "attachments"), rel))
+                        candidates.add(File(root, rel))
+                    }
+                }
+            }
+            reference.startsWith("desktop:") -> {
+                val id = reference.removePrefix("desktop:")
+                if (id.matches(Regex("[0-9a-fA-F-]{36}"))) {
+                    canonicalRoots.forEach { root ->
+                        candidates.add(File(File(root, "attachments"), "$id.png"))
+                        candidates.add(File(root, "$id.png"))
+                    }
+                }
+            }
+        }
+
+        for (candidate in candidates) {
+            val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: continue
+            if (!canonical.isFile || !canonical.canRead()) continue
+            val withinRoot = canonicalRoots.any { root ->
+                canonical.path.startsWith(root.path + File.separator) || canonical.path == root.path
+            }
+            if (withinRoot) return canonical
+        }
+        return null
+    }
+
+    private fun allowedImageRoots(context: Context?): List<File> {
+        if (context == null) return emptyList()
+        val roots = mutableListOf<File>()
+        runCatching { getExternalStorageDir(context) }.getOrNull()?.let { roots.add(it) }
+        runCatching { context.filesDir }.getOrNull()?.let { roots.add(it) }
+        return roots
+    }
+
+    private fun decodeScaledBitmap(file: File, maxWidthPx: Int, maxHeightPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxWidthPx * 2 || bounds.outHeight / sample > maxHeightPx * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeFile(file.path, opts)
     }
 
     private fun stripBullet(trimmed: String): String? = when {
@@ -368,10 +451,11 @@ object NoteExport {
         return out.toString()
     }
 
-    fun renderHtml(title: String, body: String): String {
+    fun renderHtml(title: String, body: String, context: Context? = null): String {
         val t = cleanTitle(title)
         val docTitle = t.ifEmpty { "Untitled" }
         val lines = normalizeBody(body).split('\n')
+        val imageRoots = allowedImageRoots(context)
         val html = StringBuilder()
         var i = 0
         while (i < lines.size) {
@@ -391,6 +475,7 @@ object NoteExport {
             val task = parseTask(line)
             val heading = parseHeading(line)
             val bullet = stripBullet(trimmed)
+            val photoRef = extractPhotoReference(line)
             when {
                 task != null -> {
                     val pad = (task.indent.length * 8).coerceAtMost(80)
@@ -398,7 +483,21 @@ object NoteExport {
                     html.append("<div class=\"task\" style=\"margin-left:${pad}px\"><input type=\"checkbox\" disabled$checkedAttr><span>")
                         .append(renderInlineHtml(task.text)).append("</span></div>\n")
                 }
-                isPhoto(line) -> html.append("<p>[Image]</p>\n")
+                photoRef != null -> {
+                    val imgFile = resolveLocalImageFile(photoRef, imageRoots)
+                    val imgBytes = imgFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                    if (imgFile != null && imgBytes != null) {
+                        val mime = when (imgFile.extension.lowercase(Locale.ROOT)) {
+                            "png" -> "image/png"
+                            "webp" -> "image/webp"
+                            else -> "image/jpeg"
+                        }
+                        val b64 = Base64.getEncoder().encodeToString(imgBytes)
+                        html.append("<p><img src=\"data:$mime;base64,$b64\" alt=\"Image\"></p>\n")
+                    } else {
+                        html.append("<p>[Image]</p>\n")
+                    }
+                }
                 heading != null -> html.append("<h${heading.first}>").append(renderInlineHtml(heading.second))
                     .append("</h${heading.first}>\n")
                 line.trim() == "---" -> html.append("<hr>\n")
@@ -638,7 +737,255 @@ $headingHtml$html</article>
         }
     }
 
-    fun renderPdf(title: String, body: String): ByteArray {
+    fun renderPdf(title: String, body: String, context: Context? = null): ByteArray {
+        if (context != null) {
+            val nativeBytes = runCatching { renderPdfNative(title, body, context) }.getOrNull()
+            if (nativeBytes != null && nativeBytes.size > 8) return nativeBytes
+        }
+        return renderPdfFallback(title, body)
+    }
+
+    private fun renderPdfNative(title: String, body: String, context: Context): ByteArray {
+        val pageW = 612
+        val pageH = 792
+        val marginX = 54f
+        val topY = 54f
+        val bottomY = pageH - 54f
+        val contentW = pageW - 2f * marginX
+        val imageRoots = allowedImageRoots(context)
+
+        val fgColor = Color.rgb(32, 28, 41)
+        val subColor = Color.rgb(98, 93, 107)
+        val accentColor = Color.rgb(112, 83, 143)
+        val ruleColor = Color.rgb(217, 210, 227)
+        val codeBgColor = Color.rgb(244, 241, 248)
+        val quoteBarColor = Color.rgb(199, 184, 219)
+
+        fun makeTextPaint(size: Float, color: Int, bold: Boolean = false, mono: Boolean = false): TextPaint =
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = size
+                this.color = color
+                typeface = when {
+                    mono -> Typeface.MONOSPACE
+                    bold -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    else -> Typeface.SANS_SERIF
+                }
+            }
+
+        val titlePaint = makeTextPaint(19f, fgColor, bold = true)
+        val h1Paint = makeTextPaint(16f, fgColor, bold = true)
+        val h2Paint = makeTextPaint(14f, fgColor, bold = true)
+        val h3Paint = makeTextPaint(12f, fgColor, bold = true)
+        val bodyPaint = makeTextPaint(11.5f, fgColor)
+        val subPaint = makeTextPaint(11f, subColor)
+        val codePaint = makeTextPaint(9.5f, fgColor, mono = true)
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        val doc = PdfDocument()
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+        var canvas: Canvas = page.canvas
+        var y = topY
+
+        fun newPage() {
+            doc.finishPage(page)
+            pageNum++
+            page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+            canvas = page.canvas
+            y = topY
+        }
+
+        fun ensureSpace(height: Float) {
+            if (y + height > bottomY && y > topY) {
+                newPage()
+            }
+        }
+
+        fun buildLayout(text: String, paint: TextPaint, width: Int): StaticLayout =
+            StaticLayout.Builder.obtain(text, 0, text.length, paint, max(40, width))
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(2.5f, 1.15f)
+                .setIncludePad(false)
+                .build()
+
+        fun drawLayout(text: String, paint: TextPaint, x: Float, width: Float, spacingAfter: Float = 4f) {
+            val layout = buildLayout(text, paint, width.toInt())
+            val h = layout.height.toFloat()
+            if (h <= bottomY - topY) {
+                ensureSpace(h)
+                canvas.save()
+                canvas.translate(x, y)
+                layout.draw(canvas)
+                canvas.restore()
+                y += h + spacingAfter
+            } else {
+                // Multi-page long paragraph: render line-by-line cleanly across page breaks.
+                for (lineIdx in 0 until layout.lineCount) {
+                    val start = layout.getLineStart(lineIdx)
+                    val end = layout.getLineEnd(lineIdx)
+                    val lineText = text.substring(start, end).trimEnd('\n')
+                    val lineLayout = buildLayout(lineText, paint, width.toInt())
+                    ensureSpace(lineLayout.height.toFloat())
+                    canvas.save()
+                    canvas.translate(x, y)
+                    lineLayout.draw(canvas)
+                    canvas.restore()
+                    y += lineLayout.height.toFloat()
+                }
+                y += spacingAfter
+            }
+        }
+
+        try {
+            val t = cleanTitle(title)
+            if (t.isNotEmpty()) {
+                drawLayout(t, titlePaint, marginX, contentW, spacingAfter = 6f)
+                strokePaint.color = ruleColor
+                strokePaint.strokeWidth = 0.9f
+                canvas.drawLine(marginX, y, pageW - marginX, y, strokePaint)
+                y += 14f
+            }
+
+            val lines = normalizeBody(body).split('\n')
+            var i = 0
+            while (i < lines.size) {
+                val raw = lines[i]
+                val trimmed = raw.trimStart()
+                if (trimmed.startsWith("```")) {
+                    val codeLines = mutableListOf<String>()
+                    i++
+                    while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
+                        codeLines.add(lines[i])
+                        i++
+                    }
+                    val padX = 8f
+                    val padY = 6f
+                    val codeW = (contentW - 2f * padX).toInt()
+                    for (codeLine in codeLines) {
+                        val layout = buildLayout(codeLine.ifEmpty { " " }, codePaint, codeW)
+                        val blockH = layout.height.toFloat() + 4f
+                        ensureSpace(blockH)
+                        fillPaint.color = codeBgColor
+                        canvas.drawRect(marginX, y - 2f, pageW - marginX, y + layout.height + 2f, fillPaint)
+                        canvas.save()
+                        canvas.translate(marginX + padX, y)
+                        layout.draw(canvas)
+                        canvas.restore()
+                        y += blockH
+                    }
+                    y += padY
+                    i++
+                    continue
+                }
+
+                val task = parseTask(raw)
+                val heading = parseHeading(raw)
+                val bullet = stripBullet(trimmed)
+                val photoRef = extractPhotoReference(raw)
+
+                when {
+                    task != null -> {
+                        val pad = (task.indent.length * 6f).coerceAtMost(60f)
+                        val boxX = marginX + pad
+                        val textX = boxX + 16f
+                        val clean = stripInlineMarkdown(task.text)
+                        val layout = buildLayout(clean.ifEmpty { " " }, bodyPaint, (pageW - marginX - textX).toInt())
+                        ensureSpace(max(14f, layout.height.toFloat()))
+                        val boxTop = y + 2f
+                        val boxRect = RectF(boxX, boxTop, boxX + 9.5f, boxTop + 9.5f)
+                        if (task.checked) {
+                            fillPaint.color = accentColor
+                            canvas.drawRoundRect(boxRect, 2f, 2f, fillPaint)
+                            strokePaint.color = Color.WHITE
+                            strokePaint.strokeWidth = 1.3f
+                            canvas.drawLine(boxX + 2.2f, boxTop + 5.0f, boxX + 4.0f, boxTop + 7.2f, strokePaint)
+                            canvas.drawLine(boxX + 4.0f, boxTop + 7.2f, boxX + 7.6f, boxTop + 2.5f, strokePaint)
+                        } else {
+                            strokePaint.color = accentColor
+                            strokePaint.strokeWidth = 1.0f
+                            canvas.drawRoundRect(boxRect, 2f, 2f, strokePaint)
+                        }
+                        canvas.save()
+                        canvas.translate(textX, y)
+                        layout.draw(canvas)
+                        canvas.restore()
+                        y += max(14f, layout.height.toFloat()) + 4f
+                    }
+                    photoRef != null -> {
+                        val imgFile = resolveLocalImageFile(photoRef, imageRoots)
+                        val bmp = imgFile?.let { decodeScaledBitmap(it, 1008, 680) }
+                        if (bmp != null) {
+                            try {
+                                val maxImgH = 340f
+                                val scale = min(contentW / bmp.width.toFloat(), maxImgH / bmp.height.toFloat())
+                                    .coerceAtMost(1f)
+                                val drawW = bmp.width * scale
+                                val drawH = bmp.height * scale
+                                ensureSpace(drawH + 8f)
+                                val dst = RectF(marginX, y, marginX + drawW, y + drawH)
+                                canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+                                y += drawH + 10f
+                            } finally {
+                                bmp.recycle()
+                            }
+                        } else {
+                            drawLayout("[Image]", subPaint, marginX, contentW, spacingAfter = 4f)
+                        }
+                    }
+                    heading != null -> {
+                        y += 4f
+                        val paint = when (heading.first) {
+                            1 -> h1Paint
+                            2 -> h2Paint
+                            else -> h3Paint
+                        }
+                        drawLayout(stripInlineMarkdown(heading.second), paint, marginX, contentW, spacingAfter = 6f)
+                    }
+                    raw.trim() == "---" -> {
+                        ensureSpace(14f)
+                        strokePaint.color = ruleColor
+                        strokePaint.strokeWidth = 0.9f
+                        canvas.drawLine(marginX, y + 6f, pageW - marginX, y + 6f, strokePaint)
+                        y += 14f
+                    }
+                    raw.trim().startsWith(">") -> {
+                        val clean = stripInlineMarkdown(raw.trim().substring(1).trim())
+                        val textX = marginX + 14f
+                        val layout = buildLayout(clean.ifEmpty { " " }, subPaint, (pageW - marginX - textX).toInt())
+                        ensureSpace(layout.height.toFloat() + 4f)
+                        fillPaint.color = quoteBarColor
+                        canvas.drawRect(marginX + 3f, y, marginX + 5.5f, y + layout.height, fillPaint)
+                        canvas.save()
+                        canvas.translate(textX, y)
+                        layout.draw(canvas)
+                        canvas.restore()
+                        y += layout.height.toFloat() + 5f
+                    }
+                    bullet != null -> {
+                        val indentLen = raw.length - trimmed.length
+                        val pad = (indentLen * 6f).coerceAtMost(60f)
+                        val clean = "\u2022 " + stripInlineMarkdown(bullet)
+                        drawLayout(clean, bodyPaint, marginX + pad, contentW - pad, spacingAfter = 4f)
+                    }
+                    raw.isEmpty() -> y += 10f
+                    else -> drawLayout(stripInlineMarkdown(raw), bodyPaint, marginX, contentW, spacingAfter = 4f)
+                }
+                i++
+            }
+
+            doc.finishPage(page)
+            val out = ByteArrayOutputStream()
+            doc.writeTo(out)
+            return out.toByteArray()
+        } finally {
+            doc.close()
+        }
+    }
+
+    internal fun renderPdfFallback(title: String, body: String): ByteArray {
         val pdf = PdfBuilder()
         val t = cleanTitle(title)
         val fgR = 0.125f; val fgG = 0.110f; val fgB = 0.161f
@@ -765,9 +1112,9 @@ fun rememberNoteExporter(
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = if (notes.size == 1) {
-                        NoteExport.render(notes[0].first, notes[0].second, format)
+                        NoteExport.render(notes[0].first, notes[0].second, format, context)
                     } else {
-                        NoteExport.renderZip(notes, format)
+                        NoteExport.renderZip(notes, format, context)
                     }
                     checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
                 }.isSuccess
