@@ -62,4 +62,31 @@ class NoteExportTest {
         }
         assertEquals(listOf("Meeting.txt", "Meeting (2).txt"), entries)
     }
+
+    @Test
+    fun extractsAndSafelyResolvesLocalImageReferences() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("lilac-export-test").toFile()
+        val outside = java.nio.file.Files.createTempFile("lilac-outside-", ".jpg").toFile()
+        try {
+            val photo = java.io.File(tempRoot, "sample.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val attachDir = java.io.File(tempRoot, "attachments").apply { mkdirs() }
+            val id = "11111111-1111-4111-8111-111111111111"
+            val desktopPng = java.io.File(attachDir, "$id.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+
+            assertEquals(photo.path, NoteExport.extractPhotoReference("!(${photo.path})"))
+            assertEquals(photo.path, NoteExport.extractPhotoReference("![Image](${photo.path})"))
+            assertEquals("desktop:$id", NoteExport.extractPhotoReference("!(desktop:$id)"))
+            assertEquals("attachments/$id.png", NoteExport.extractPhotoReference("![Image](attachments/$id.png)"))
+
+            assertEquals(photo.canonicalFile, NoteExport.resolveLocalImageFile(photo.path, listOf(tempRoot)))
+            assertEquals(desktopPng.canonicalFile, NoteExport.resolveLocalImageFile("desktop:$id", listOf(tempRoot)))
+            assertEquals(desktopPng.canonicalFile, NoteExport.resolveLocalImageFile("attachments/$id.png", listOf(tempRoot)))
+            // Reject paths outside allowed storage roots and traversal attempts
+            assertEquals(null, NoteExport.resolveLocalImageFile(outside.path, listOf(tempRoot)))
+            assertEquals(null, NoteExport.resolveLocalImageFile("attachments/../${outside.name}", listOf(tempRoot)))
+        } finally {
+            outside.delete()
+            tempRoot.deleteRecursively()
+        }
+    }
 }
