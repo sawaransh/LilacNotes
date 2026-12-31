@@ -50,6 +50,14 @@ private fun Note.content() = JSONObject().put("title", name).put("body", descrip
     .also { if (rank != 0L) it.put("rank", rank) }
 private fun Note.hash(reviews: String?) = digest((content().toString() + reviews.orEmpty()).toByteArray())
 
+private fun Snapshot.cachedRemote(id: String, rev: Int): JSONObject? {
+    val entry = base[id] ?: return null
+    if (entry.revision != rev || entry.json.isEmpty()) return null
+    val obj = runCatching { JSONObject(entry.json) }.getOrNull() ?: return null
+    if (obj.optBoolean("deleted") || obj.optString("id") != id || obj.optInt("rev") != rev) return null
+    return obj
+}
+
 private fun Snapshot.validateRemote(rows: JSONArray) {
     val seen = hashSetOf<String>()
     for (i in 0 until rows.length()) {
@@ -343,7 +351,12 @@ internal suspend fun synchronize(db: com.sawaransh.lilacnotes.data.local.databas
     val request = before.request()
     val response = when {
         host.gdrive != null -> host.gdrive.exchange(request, previous?.takeIf { before.base.isNotEmpty() })
-        host.cloud != null -> host.cloud.exchange(request, previous?.takeIf { before.base.isNotEmpty() }, before::validateRemote)
+        host.cloud != null -> host.cloud.exchange(
+            request,
+            previous?.takeIf { before.base.isNotEmpty() },
+            before::validateRemote,
+            before::cachedRemote
+        )
         else -> host.exchange(request)
     }
     if(!response.has("notes"))return false

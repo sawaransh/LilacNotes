@@ -11,23 +11,30 @@ import relay from './worker.mjs'
 function bucket(db) {
   db.exec('CREATE TABLE IF NOT EXISTS libraries (id TEXT PRIMARY KEY, version TEXT NOT NULL, box TEXT NOT NULL)')
   const create = db.prepare('INSERT OR IGNORE INTO libraries VALUES (?, ?, ?)')
+  const upsert = db.prepare('INSERT OR REPLACE INTO libraries VALUES (?, ?, ?)')
   const update = db.prepare('UPDATE libraries SET version=?, box=? WHERE id=? AND version=?')
   const read = db.prepare('SELECT version, CASE WHEN version <> ? THEN box END AS box FROM libraries WHERE id=?')
   const remove = db.prepare('DELETE FROM libraries WHERE id=?')
+  const removePrefix = db.prepare('DELETE FROM libraries WHERE id LIKE ?')
   return {
-    get(id, options) {
+    get(id, options = {}) {
       const row = read.get(options.onlyIf?.etagDoesNotMatch ?? '', id)
       if (!row) return null
       return { etag: row.version, body: !!row.box, text: () => row.box }
     },
-    put(id, box, { onlyIf }) {
+    put(id, box, options) {
       const etag = randomBytes(16).toString('hex')
-      const result = onlyIf instanceof Headers
+      if (!options?.onlyIf) {
+        upsert.run(id, etag, box)
+        return { etag }
+      }
+      const result = options.onlyIf instanceof Headers
         ? create.run(id, etag, box)
-        : update.run(etag, box, id, onlyIf.etagMatches)
+        : update.run(etag, box, id, options.onlyIf.etagMatches)
       return result.changes ? { etag } : null
     },
     delete(id) { remove.run(id) },
+    deletePrefix(prefix) { removePrefix.run(prefix + '%') },
   }
 }
 
