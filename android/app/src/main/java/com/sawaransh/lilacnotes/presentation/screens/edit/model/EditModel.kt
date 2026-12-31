@@ -64,6 +64,7 @@ class EditViewModel @Inject constructor(
     val isPinned: State<Boolean> get() = _isPinned
 
     private val undoRedoState = UndoRedoState()
+    private var historyNoteId: Int = -1
 
     internal var alternatives by mutableStateOf(emptyList<Alternative>())
         private set
@@ -125,18 +126,29 @@ class EditViewModel @Inject constructor(
     }
 
     private fun syncNote(note: Note) {
+        val isNewLoad = historyNoteId != note.id
         if (note.encrypted) {
             val (name, nameStatus) = encryption.decrypt(note.name)
             val (description, descriptionStatus) = encryption.decrypt(note.description)
             if (nameStatus == DecryptionResult.SUCCESS && descriptionStatus == DecryptionResult.SUCCESS) {
                 val safeName = name.orEmpty()
                 val safeDesc = description.orEmpty()
-                updateNoteName(TextFieldValue(safeName, selection = TextRange(safeName.length)))
-                updateNoteDescription(TextFieldValue(safeDesc, selection = TextRange(safeDesc.length)))
+                _noteName.value = TextFieldValue(safeName, selection = TextRange(safeName.length))
+                val descValue = TextFieldValue(safeDesc, selection = TextRange(safeDesc.length))
+                _noteDescription.value = descValue
+                if (isNewLoad) {
+                    undoRedoState.reset(descValue)
+                    historyNoteId = note.id
+                }
             }
         } else {
-            updateNoteName(TextFieldValue(note.name, selection = TextRange(note.name.length)))
-            updateNoteDescription(TextFieldValue(note.description, selection = TextRange(note.description.length)))
+            _noteName.value = TextFieldValue(note.name, selection = TextRange(note.name.length))
+            val descValue = TextFieldValue(note.description, selection = TextRange(note.description.length))
+            _noteDescription.value = descValue
+            if (isNewLoad) {
+                undoRedoState.reset(descValue)
+                historyNoteId = note.id
+            }
         }
         updateNoteCreatedTime(note.createdAt)
         updateNoteId(note.id)
@@ -176,7 +188,6 @@ class EditViewModel @Inject constructor(
 
     fun updateNoteName(newName: TextFieldValue) {
         _noteName.value = newName
-        undoRedoState.onInput(newName)
     }
 
     fun updateIsEncrypted(value: Boolean) {
@@ -260,9 +271,12 @@ class EditViewModel @Inject constructor(
             currentText + insertText
         }
 
-        _noteDescription.value = TextFieldValue(
-            text = updatedText,
-            selection = TextRange(resultSelectionIndex + offset)
+        val cursor = (resultSelectionIndex + offset).coerceIn(0, updatedText.length)
+        updateNoteDescription(
+            TextFieldValue(
+                text = updatedText,
+                selection = TextRange(cursor)
+            )
         )
     }
 }

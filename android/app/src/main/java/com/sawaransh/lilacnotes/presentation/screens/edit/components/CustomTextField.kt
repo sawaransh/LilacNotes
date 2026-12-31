@@ -106,7 +106,7 @@ fun CustomTextField(
     )
 }
 
-class UndoRedoState {
+class UndoRedoState(private val maxHistory: Int = 200) {
     var input by mutableStateOf(TextFieldValue(""))
     private val undoHistory = ArrayDeque<TextFieldValue>()
     private val redoHistory = ArrayDeque<TextFieldValue>()
@@ -115,27 +115,37 @@ class UndoRedoState {
         undoHistory.add(input)
     }
 
+    val canUndo: Boolean get() = undoHistory.size > 1
+    val canRedo: Boolean get() = redoHistory.isNotEmpty()
+
+    fun reset(value: TextFieldValue) {
+        undoHistory.clear()
+        redoHistory.clear()
+        undoHistory.add(value)
+        input = value
+    }
+
     fun onInput(value: TextFieldValue) {
-        // always set the cursor at the end (selection = text length)
-        val updatedValue = value.copy(value.text, selection = TextRange(value.text.length))
-        undoHistory.add(updatedValue)
-        redoHistory.clear()  // Clear redo history on new input
-        input = updatedValue
+        if (value.text == input.text) {
+            input = value
+            if (undoHistory.isNotEmpty()) {
+                undoHistory[undoHistory.lastIndex] = value
+            }
+            return
+        }
+        undoHistory.add(value)
+        while (undoHistory.size > maxHistory) {
+            undoHistory.removeFirst()
+        }
+        redoHistory.clear()
+        input = value
     }
 
     fun undo() {
         if (undoHistory.size > 1) {
-            // Pop the last
             val lastState = undoHistory.removeLastOrNull()
-            lastState?.let {
-                redoHistory.add(it)
-            }
-
-            // Peek the last
-            val previousState = undoHistory.lastOrNull()
-            previousState?.let {
-                input = it
-            }
+            lastState?.let { redoHistory.add(it) }
+            undoHistory.lastOrNull()?.let { input = it }
         }
     }
 
